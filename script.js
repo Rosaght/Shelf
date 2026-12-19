@@ -1,145 +1,93 @@
-(function () {
-  var ctx = null;
-  function audio() {
+// Ses geri bildirimleri: Web Audio ile üretilen kısa, yumuşak sesler (ses dosyası yok).
+// Her ses, eşlik ettiği animasyonun süresine ve yönüne göre tasarlandı: animasyonla aynı anda başlar, aynı sürede biter,
+// perde animasyonla aynı yöne kayar (yükselen hareket = yükselen ses). Logoların her birinin kendi notası var (pentatonik gam),
+// bu yüzden hangisine dokunursan o çalar ve hepsi birbiriyle uyumlu kalır.
+// Nota alanları: f = başlangıç Hz, to = bitiş Hz (kayma), t = gecikme sn, d = süre sn, v = ses seviyesi, w = dalga.
+window.Snd = (function () {
+  var VOLUME = 0.7;   // 0-1: genel ses seviyesi
+  var JITTER = 0.012; // her çalışta perdeyi en çok bu oranda oynatır
+  var CUTOFF = 1600;  // Hz: bunun üstündeki tiz kısımlar yumuşatılır
+  var NOTES = [294, 330, 392, 440, 523, 587]; // D4 E4 G4 A4 C5 D5: logo sırasına göre
+  function nt(i) { return NOTES[Math.max(0, Math.min(NOTES.length - 1, i | 0))]; }
+  var SOUNDS = {
+    // Logo havalanır (translateY -2px, .22s): kendi notasına hafifçe yükselir
+    hover:     function (o) { var f = nt(o.i); return [{ f: f * .94, to: f, d: .18, v: .035 }]; },
+    menuHover: [{ f: 440, d: .09, v: .03 }],
+    // Menü açılır (.2s, hafif taşmalı eğri): nota alttan gelip oturur, üstüne yumuşak bir kuvint
+    open:      function (o) { var f = nt(o.i); return [{ f: f * .75, to: f, d: .2, v: .1 }, { f: f * 1.5, t: .03, d: .14, v: .02 }]; },
+    // Menü kapanır (.12s): kısa alçalma
+    close:     function (o) { var f = nt(o.i); return [{ f: f, to: f * .7, d: .12, v: .06 }]; },
+    // Panel yeni logoya kayar (.2s): eski logonun notasından yenisine süzülür; sağa gidince yükselir, sola gidince alçalır
+    glide:     function (o) { return [{ f: nt(o.from), to: nt(o.i), d: .2, v: .07 }]; },
+    // Seçili alan kayar (.32s) + yeni logolar sırayla belirir (her biri .05 sn arayla): kayma sesi ve üstüne kısık bir dizi nota
+    tabNext:   function (o) { return slide(330, 494, o.n); },
+    tabPrev:   function (o) { return slide(494, 330, o.n); },
+    keyNav:    [{ f: 400, d: .06, v: .04 }],
+    // Bağlantı açılır, menü kapanır: yükselen kısa bir "git"
+    openLink:  [{ f: 400, to: 600, d: .18, v: .08 }],
+    // Kopyalama ikonu (.22s) + bildirim yukarı çıkar (.3s): iki notalı yumuşak zil, ikincisi bildirimle birlikte
+    copy:      [{ f: 523, d: .25, v: .11 }, { f: 784, t: .12, d: .45, v: .11 }],
+    error:     [{ f: 170, to: 135, d: .3, v: .08, w: "triangle" }]
+  };
+  function slide(a, b, n) {
+    var s = [{ f: a, to: b, d: .32, v: .07, w: "triangle" }];
+    for (var k = 0; k < (n || 0); k++) s.push({ f: nt(k), t: k * .05, d: .14, v: .022 }); // gecikmeler CSS'teki .grid.enter li ile aynı
+    return s;
+  }
+  var ctx = null, master = null, lastHover = 0;
+  function ac() {
     try {
-      if (!ctx) { var AC = window.AudioContext || window.webkitAudioContext; if (AC) ctx = new AC(); }
-      if (ctx && ctx.state === "suspended") ctx.resume();
+      if (!ctx) {
+        var A = window.AudioContext || window.webkitAudioContext; if (!A) return null;
+        ctx = new A();
+        var lim = ctx.createDynamicsCompressor(); // ani tepeleri yumuşatır
+        lim.threshold.value = -18; lim.knee.value = 12; lim.ratio.value = 10; lim.attack.value = .003; lim.release.value = .12;
+        master = ctx.createGain(); master.gain.value = VOLUME * VOLUME; // karesi: kulağa daha doğal bir ayar
+        master.connect(lim); lim.connect(ctx.destination);
+      }
+      if (ctx.state === "suspended") ctx.resume();
     } catch (e) { ctx = null; }
     return ctx;
   }
-  // Her ses hafif farklı perdede çıksın diye rastgele çarpan: [min, max] aralığında,
-  // bir öncekine çok yakın olmayan bir değer seçer.
-  var lastRand = {};
-  function rnd(key, min, max) {
-    var v, tries = 0, prev = lastRand[key];
-    do { v = min + Math.random() * (max - min); tries++; }
-    while (prev !== undefined && Math.abs(v - prev) < (max - min) * 0.25 && tries < 8);
-    lastRand[key] = v;
-    return v;
+  function go(c, name, o) {
+    var def = SOUNDS[name]; if (!def) return;
+    var s = typeof def === "function" ? def(o || {}) : def;
+    var t0 = c.currentTime + .005, j = 1 + (Math.random() * 2 - 1) * JITTER;
+    s.forEach(function (n) {
+      var osc = c.createOscillator(), g = c.createGain(), lp = c.createBiquadFilter(), st = t0 + (n.t || 0), a = Math.min(.014, n.d / 3);
+      lp.type = "lowpass"; lp.frequency.value = CUTOFF;
+      osc.type = n.w || "sine";
+      osc.frequency.setValueAtTime(n.f * j, st);
+      if (n.to) osc.frequency.exponentialRampToValueAtTime(n.to * j, st + n.d);
+      g.gain.setValueAtTime(0, st);
+      g.gain.linearRampToValueAtTime(n.v, st + a);
+      g.gain.exponentialRampToValueAtTime(.0001, st + n.d);
+      osc.connect(lp); lp.connect(g); g.connect(master);
+      osc.start(st); osc.stop(st + n.d + .02);
+    });
   }
-
-  // Ortak çıkış: tüm sesler bir limiter'dan geçer (aşırı yüksek tepe = patlama olmaz)
-  var out = null, keep = null;
-  function master(c) {
-    if (out) return out;
-    var lim = c.createDynamicsCompressor();
-    lim.threshold.value = -14; lim.knee.value = 10; lim.ratio.value = 12;
-    lim.attack.value = 0.003; lim.release.value = 0.12;
-    lim.connect(c.destination);
-    out = lim;
-    return out;
+  // soft: ses motoru henüz açık değilse hiç çalma (hover sesleri ilk tıklamada üst üste binmesin)
+  function play(name, o, soft) {
+    if (soft && (!ctx || ctx.state !== "running")) return;
+    var c = ac(); if (!c) return;
+    if (c.state === "running") go(c, name, o);
+    else c.resume().then(function () { go(c, name, o); }).catch(function () {});
   }
-  // Uzun bekleyişten sonra bazı ses kartları/Bluetooth cihazlar kapanır, ilk ses "pop" yapar.
-  // Duyulmayacak kadar kısık, sürekli bir sinyal cihazı uyanık tutar.
-  function keepAlive(c) {
-    if (keep) return;
-    var o = c.createOscillator(), g = c.createGain();
-    o.type = "sine"; o.frequency.value = 40; g.gain.value = 0.0006;
-    o.connect(g); g.connect(c.destination); o.start();
-    keep = o;
-  }
-
-  var noise = null;
-  function noiseBuf(c) {
-    if (!noise) {
-      var n = c.sampleRate * 2, m = Math.floor(c.sampleRate * 0.1), raw = new Float32Array(n + m), last = 0, i, sum = 0, peak = 0;
-      for (i = 0; i < raw.length; i++) { last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02; raw[i] = last; } // kahverengi gürültü: derin, yumuşak
-      for (i = 0; i < m; i++) { raw[i] = raw[i] * (i / m) + raw[n + i] * (1 - i / m); } // başı ve sonu birleştir: döngüde çıtlama olmaz
-      for (i = 0; i < n; i++) sum += raw[i];
-      var mean = sum / n; // DC kaymasını sıfırla: kapı açılırken "tok" diye vuran basamak olmasın
-      for (i = 0; i < n; i++) { raw[i] -= mean; if (Math.abs(raw[i]) > peak) peak = Math.abs(raw[i]); }
-      noise = c.createBuffer(1, n, c.sampleRate);
-      var d = noise.getChannelData(0);
-      for (i = 0; i < n; i++) d[i] = raw[i] / peak * 0.9; // tepe değeri 0.9'a normalle
-    }
-    return noise;
-  }
-  // Alçak geçiren filtreden geçen yumuşak "üfleme": f = [başlangıç, tepe, bitiş] Hz
-  // Her çağrıda rastgele tampon konumu ve çalma hızı kullanır, hep aynı ses çıkmaz.
-  function puff(c, f, attack, dur, vol, rate) {
-    var t = c.currentTime, s = c.createBufferSource(), lp = c.createBiquadFilter(), hp = c.createBiquadFilter(), g = c.createGain();
-    s.buffer = noiseBuf(c); s.loop = true; s.playbackRate.value = rate || 1;
-    lp.type = "lowpass"; lp.Q.value = 0.8;
-    hp.type = "highpass"; hp.frequency.value = 40;
-    lp.frequency.setValueAtTime(f[0], t);
-    lp.frequency.exponentialRampToValueAtTime(f[1], t + attack);
-    lp.frequency.exponentialRampToValueAtTime(f[2], t + dur);
-    g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(vol, t + attack);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    g.gain.linearRampToValueAtTime(0, t + dur + 0.02);
-    s.connect(lp); lp.connect(hp); hp.connect(g); g.connect(master(c));
-    s.start(t, Math.random() * (noise.duration - 0.5));
-    s.stop(t + dur + 0.05);
-    return { g: g, s: s };
-  }
-  // Yumuşak, yavaş başlayan alçak gövde sesi (tıklamanın "basıldı" hissi)
-  function body(c, f1, f2, attack, dur, vol) {
-    var t = c.currentTime, o = c.createOscillator(), g = c.createGain();
-    o.type = "sine";
-    o.frequency.setValueAtTime(f1, t);
-    o.frequency.exponentialRampToValueAtTime(f2, t + dur);
-    g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(vol, t + attack);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    g.gain.linearRampToValueAtTime(0, t + dur + 0.02);
-    o.connect(g); g.connect(master(c));
-    o.start(t); o.stop(t + dur + 0.03);
-  }
-
-  // Yumuşak, kısa "tık": üçgen dalga + alçak geçiren filtre. Rüzgar/gürültü yok, perde neredeyse sabit (tutarlı ve rahatsız etmeyen).
-  function tick(c, f, dur, vol) {
-    var t = c.currentTime, o = c.createOscillator(), lp = c.createBiquadFilter(), g = c.createGain();
-    o.type = "triangle";
-    o.frequency.setValueAtTime(f, t);
-    o.frequency.exponentialRampToValueAtTime(f * 0.8, t + dur);
-    lp.type = "lowpass"; lp.frequency.value = 1100; lp.Q.value = 0.5;
-    g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(vol, t + 0.006);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    g.gain.linearRampToValueAtTime(0, t + dur + 0.02);
-    o.connect(lp); lp.connect(g); g.connect(master(c));
-    o.start(t); o.stop(t + dur + 0.03);
-  }
-
-  // Hover: çok kısık ve kısa bir tık; sık tetiklenmesin diye aralık sınırı var.
-  var lastHover = 0;
-  function hover() {
-    var c = audio(); if (!c || c.state !== "running") return;
-    var t = c.currentTime;
-    if (t - lastHover < 0.2) return;
-    lastHover = t;
-    keepAlive(c);
-    tick(c, 520 * rnd("hover", 0.96, 1.04), 0.05, 0.028);
-  }
-  // Ses yalnızca gerçek bir tıklamada çalar (kaydırma tıklama sayılmaz): alçak yumuşak basış + çok hafif hava
-  function click() {
-    var c = audio(); if (!c) return;
-    var go = function () {
-      keepAlive(c);
-      var k = rnd("click", 0.95, 1.05);
-      body(c, 200 * k, 120 * k, 0.008, 0.13, 0.16);
-      puff(c, [900, 600, 300], 0.006, 0.07, 0.05, 1);
-    };
-    if (c.state === "running") go(); else c.resume().then(go).catch(function () {});
-  }
-
-  // Tarayıcılar ses motorunu ancak ilk dokunuş/tıklamadan sonra açar
-  function unlock() { audio(); }
-  window.addEventListener("pointerdown", unlock, { once: true });
-  window.addEventListener("keydown", unlock, { once: true });
-
-  // Sesler: logolara (.tile) ve menü seçeneklerine (.item) hover, hepsine tıklama. Menü sonradan açıldığı için
-  // dinleyiciler belge düzeyinde (event delegation) çalışır.
+  // Tarayıcılar ses motorunu ancak ilk dokunuş/tuştan sonra açar
+  window.addEventListener("pointerdown", ac, { once: true });
+  window.addEventListener("keydown", ac, { once: true });
+  // Hover: logolar ve menü seçenekleri (sadece fare)
   document.addEventListener("pointerover", function (e) {
     if (e.pointerType !== "mouse") return;
     var t = e.target.closest && e.target.closest(".tile, .item");
-    if (t && !t.contains(e.relatedTarget)) hover();
+    if (!t || t.contains(e.relatedTarget)) return;
+    var now = performance.now(); if (now - lastHover < 50) return; lastHover = now;
+    if (t.classList.contains("tile")) {
+      var li = t.closest("li");
+      play("hover", { i: li ? [].indexOf.call(li.parentNode.children, li) : 0 }, true);
+    } else play("menuHover", null, true);
   });
-  document.addEventListener("click", function (e) {
-    if (e.target.closest && e.target.closest(".tab[aria-selected=\"true\"]")) return;
-    if (e.target.closest && e.target.closest(".tile, .tab, .item")) click();
-  });
+  return { play: play };
 })();
 
 // Sekmeler: tıkla ya da ok tuşlarıyla geç
@@ -154,6 +102,9 @@
     bar.style.setProperty("--w", cur.offsetWidth + "px");
   }
   function select(tab, focus) {
+    var from = -1; tabs.forEach(function (t, i) { if (t.getAttribute("aria-selected") === "true") from = i; });
+    var to = tabs.indexOf(tab);
+    if (from !== -1 && from !== to) Snd.play(to > from ? "tabNext" : "tabPrev", { n: document.getElementById(tab.getAttribute("aria-controls")).children.length });
     tabs.forEach(function (t) {
       var on = t === tab;
       t.setAttribute("aria-selected", on ? "true" : "false");
@@ -191,6 +142,7 @@
   var caret = document.getElementById("menu-caret");
   var mLabel = document.getElementById("m-copy-label"), mVal = document.getElementById("m-copy-val");
   var cur = null;
+  function tileIndex(t) { var li = t.closest("li"); return li ? [].indexOf.call(li.parentNode.children, li) : 0; } // logonun sıra numarası (sesin notası)
 
   // Bildirim: "Username copied to clipboard!"
   var toast = document.getElementById("toast"), toastTimer = null;
@@ -221,6 +173,7 @@
   function openMenu(tile, viaKey) {
     if (cur === tile) { closeMenu(true); return; }
     var moving = !!cur; // zaten açıkken başka logoya geçiliyor: panel kayarak yer değiştirir
+    var prevI = cur ? tileIndex(cur) : 0;
     if (cur) cur.setAttribute("aria-expanded", "false");
     cur = tile; tile.setAttribute("aria-expanded", "true");
     menu.classList.toggle("glide", moving);
@@ -246,10 +199,12 @@
     menu.classList.toggle("up", !below);
     if (moving) { menu.classList.remove("swap"); void menu.offsetWidth; menu.classList.add("swap"); }
     menu.classList.add("open");
+    Snd.play(moving ? "glide" : "open", { i: tileIndex(tile), from: prevI });
     if (viaKey) mOpen.focus();
   }
-  function closeMenu(refocus) {
+  function closeMenu(refocus, silent) {
     if (!cur) return;
+    if (!silent) Snd.play("close", { i: tileIndex(cur) });
     var t = cur; cur = null;
     t.setAttribute("aria-expanded", "false");
     menu.classList.remove("open", "glide", "swap"); menu.setAttribute("aria-hidden", "true");
@@ -260,7 +215,7 @@
     var t = e.target.closest(".tile");
     if (t) { openMenu(t, e.detail === 0); return; } // e.detail === 0: klavye (Enter/Space)
     if (e.target.closest && e.target.closest(".tab[aria-selected=\"true\"]")) return;
-    if (!menu.contains(e.target)) closeMenu(false);
+    if (!menu.contains(e.target)) closeMenu(false, !!e.target.closest(".tab")); // sekmeye tıklanırsa sekme sesi yeter
   });
   document.addEventListener("keydown", function (e) {
     if (!cur) return;
@@ -269,20 +224,22 @@
       e.preventDefault();
       var items = [mOpen, mCopy], i = items.indexOf(document.activeElement);
       items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
-    } else if (e.key === "Tab" || (e.target.closest && e.target.closest(".tab"))) closeMenu(false);
+      Snd.play("keyNav");
+    } else if (e.key === "Tab" || (e.target.closest && e.target.closest(".tab"))) closeMenu(false, true);
   });
-  window.addEventListener("scroll", function () { closeMenu(false); }, { passive: true });
-  window.addEventListener("resize", function () { closeMenu(false); });
-  mOpen.addEventListener("click", function () { closeMenu(false); });
+  window.addEventListener("scroll", function () { closeMenu(false, true); }, { passive: true });
+  window.addEventListener("resize", function () { closeMenu(false, true); });
+  mOpen.addEventListener("click", function () { Snd.play("openLink"); closeMenu(false, true); });
 
   mCopy.addEventListener("click", function () {
     var t = cur; if (!t) return;
     var text = t.dataset.copy, kind = t.dataset.kind || "text";
     copyText(text).then(function () {
       showToast(kind);
+      Snd.play("copy");
       if (live) live.textContent = kind + " copied: " + text;
-    }).catch(function () {});
-    closeMenu(true);
+    }).catch(function () { Snd.play("error"); });
+    closeMenu(true, true);
   });
 })();
 
